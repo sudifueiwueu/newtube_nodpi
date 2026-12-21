@@ -1,53 +1,40 @@
 name: Build NewTube + NoDPI
 
 on:
-  workflow_dispatch: # Позволяет запускать сборку вручную по кнопке
+  workflow_dispatch:
 
 jobs:
   build:
-    runs-on: ubuntu-latest # Мощный сервер Linux (x86_64), никаких проблем с архитектурой!
+    runs-on: ubuntu-latest
     
     steps:
-      # 1. Скачиваем исходный код NewTube с подмодулями
       - name: Checkout NewTube
         uses: actions/checkout@v4
         with:
-          path: NewTube
           submodules: recursive
 
-      # 2. Скачиваем исходный код NoDpiTube
       - name: Checkout NoDpiTube
         uses: actions/checkout@v4
         with:
           repository: commensal/NoDpiTube
           path: NoDpiTube
 
-      # 3. Автоматически внедряем код NoDPI в NewTube с помощью Python
-      - name: Inject NoDPI code into NewTube
+      - name: Inject NoDPI code
         run: |
           python3 << 'PYTHON_EOF'
           import os, shutil
-
           nodpi_src = "NoDpiTube/src/nodpi"
-          newtube_dest = "NewTube/app/src/main/java/com/nodpi"
+          newtube_dest = "app/src/main/java/com/nodpi"
           os.makedirs(newtube_dest, exist_ok=True)
-
-          # Копируем все .kt файлы обхода DPI
           for f in os.listdir(nodpi_src):
               if f.endswith('.kt'):
                   shutil.copy2(os.path.join(nodpi_src, f), os.path.join(newtube_dest, f))
-                  print(f"✅ Скопирован: {f}")
-
-          # Модифицируем AndroidManifest.xml
-          manifest_path = "NewTube/app/src/main/AndroidManifest.xml"
+                  print(f"Copied: {f}")
+          manifest_path = "app/src/main/AndroidManifest.xml"
           with open(manifest_path, 'r', encoding='utf-8') as file:
               content = file.read()
-
-          # Добавляем разрешения
           perms = '\n    <uses-permission android:name="android.permission.INTERNET" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />'
           content = content.replace('<manifest', '<manifest' + perms, 1)
-
-          # Добавляем сервис
           service = '''
             <service
                 android:name="com.nodpi.ProxyService"
@@ -56,13 +43,28 @@ jobs:
                 android:foregroundServiceType="dataSync" />
           '''
           content = content.replace('</application>', service + '\n    </application>')
-
           with open(manifest_path, 'w', encoding='utf-8') as file:
               file.write(content)
-          print("✅ AndroidManifest.xml успешно обновлен!")
+          print("Manifest updated!")
           PYTHON_EOF
 
-      # 4. Настраиваем Java для сборки
+      - name: Fix protobuf version in build.gradle
+        run: |
+          # Добавляем форсирование версии protobuf в конец build.gradle
+          cat >> build.gradle << 'GRADLE_EOF'
+
+          allprojects {
+              configurations.all {
+                  resolutionStrategy.eachDependency { details ->
+                      if (details.requested.group == 'com.google.protobuf' && (details.requested.name == 'protobuf-java' || details.requested.name == 'protobuf-javalite')) {
+                          details.useVersion '3.22.3'
+                      }
+                  }
+              }
+          }
+          GRADLE_EOF
+          echo "✅ build.gradle updated with protobuf version fix"
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -70,16 +72,14 @@ jobs:
           distribution: 'temurin'
           cache: gradle
 
-      # 5. Собираем APK
-      - name: Build with Gradle
+      - name: Build APK
         run: |
-          cd NewTube
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleDebug --no-daemon --stacktrace
 
-      # 6. Сохраняем готовый APK, чтобы вы могли его скачать
-      - name: Upload APK Artifact
+      - name: Upload APK
+        if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: NewTube-NoDPI-Debug-APK
-          path: NewTube/app/build/outputs/apk/debug/app-debug.apk
+          name: NewTube-NoDPI-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
